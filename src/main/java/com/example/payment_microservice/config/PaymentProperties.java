@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 public class PaymentProperties {
   private final Stripe stripe = new Stripe();
   private final Flouci flouci = new Flouci();
+  private final ClicToPay clictopay = new ClicToPay();
 
   @Data public static class Stripe {
     private String secretKey;
@@ -22,5 +23,12 @@ public class PaymentProperties {
   }
   @Data public static class Flouci {
     private String baseUrl = "https://developers.flouci.com/api/v2";
+  }
+  /** ClicToPay (SMT): the product's configuration says test or live ("testMode"); the addresses are set here. */
+  @Data public static class ClicToPay {
+    private String liveBaseUrl = "https://ipay.clictopay.com/payment/rest";
+    private String testBaseUrl = "https://test.clictopay.com/payment/rest";
+    /** Language of the ClicToPay payment page (fr, en, ar). */
+    private String language = "fr";
   }
 }

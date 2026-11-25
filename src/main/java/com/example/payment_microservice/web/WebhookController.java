@@ -6,6 +6,7 @@ import com.example.payment_microservice.repositories.PaymentTransactionRepositor
 import com.example.payment_microservice.service.PaymentGatewayHandler;
 import com.example.payment_microservice.service.TokenService;
 import com.example.payment_microservice.service.factory.PaymentGatewayFactory;
+import com.example.payment_microservice.service.gateways.ClicToPayHandler;
 import com.example.payment_microservice.service.gateways.FlouciHandler;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -121,6 +122,82 @@ public class WebhookController {
             log.error("Flouci redirect handler error", e);
             return redirectToFrontend("/payment/failed?error=server_error");
         }
+    }
+
+    /**
+     * Return link of ClicToPay (the {@code returnUrl} / {@code failUrl} of the order, the success and failure links of
+     * the product's ClicToPay configuration in YoSales). ClicToPay adds {@code orderId} after YoSales'
+     * {@code ?invoiceId=X}; the order is read again at ClicToPay, never trusted from the link.
+     */
+    @GetMapping("/{productId}/clictopay")
+    public ResponseEntity<?> handleClicToPayReturn(
+            @PathVariable Long productId,
+            @RequestParam(value = "orderId", required = false) String orderIdParam,
+            @RequestParam(value = "invoiceId", required = false) String invoiceIdParam) {
+
+        String orderId = clicToPayOrderId(orderIdParam, invoiceIdParam);
+        if (orderId == null) {
+            log.error("ClicToPay return without orderId: productId={}, invoiceId={}", productId, invoiceIdParam);
+            return redirectToFrontend("/payment/failed?error=transaction_not_found");
+        }
+        try {
+            log.info("ClicToPay return: productId={}, orderId={}", productId, orderId);
+            PaymentGatewayHandler handler = gatewayFactory.getHandler(ClicToPayHandler.GATEWAY);
+            boolean checked = !(handler instanceof ClicToPayHandler) || ((ClicToPayHandler) handler).handleReturn(orderId);
+            Optional<PaymentTransaction> txOpt = paymentTransactionRepository.findByTransactionId(orderId)
+                    .filter(tx -> ClicToPayHandler.GATEWAY.equals(tx.getGatewayType()));
+            if (txOpt.isPresent()) {
+                return redirectAfterReturn(txOpt.get(), checked);
+            }
+            return redirectToFrontend("/payment/failed?error=transaction_not_found");
+        } catch (Exception e) {
+            log.error("ClicToPay return handler error", e);
+            return redirectToFrontend("/payment/failed?error=server_error");
+        }
+    }
+
+    /**
+     * Notification of ClicToPay (callback set on the merchant account by the bank, GET with {@code mdOrder}). Only the
+     * order id is used: the order is read again at ClicToPay. 200 once handled, 500 when it must be sent again.
+     */
+    @GetMapping("/{productId}/clictopay/notify")
+    public ResponseEntity<String> handleClicToPayNotification(
+            @PathVariable Long productId,
+            @RequestParam(value = "mdOrder", required = false) String mdOrder,
+            @RequestParam(value = "orderId", required = false) String orderId) {
+        String id = mdOrder != null && !mdOrder.isBlank() ? mdOrder.trim() : orderId == null ? null : orderId.trim();
+        if (id == null || id.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).contentType(MediaType.TEXT_PLAIN).body("Missing mdOrder");
+        }
+        try {
+            log.info("ClicToPay notification: productId={}, orderId={}", productId, id);
+            gatewayFactory.getHandler(ClicToPayHandler.GATEWAY).handleWebhook(id);
+            return ResponseEntity.ok().contentType(MediaType.TEXT_PLAIN).body("OK");
+        } catch (Exception e) {
+            log.error("ClicToPay notification error for order {}: it will be sent again", id, e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.TEXT_PLAIN).body("Retry");
+        }
+    }
+
+    /** Same answer as the Flouci return link: success (paid, or not read yet), else failed with the invoice. */
+    private ResponseEntity<?> redirectAfterReturn(PaymentTransaction tx, boolean checked) {
+        String front = frontOf(tx);
+        if ("COMPLETED".equals(tx.getStatus()) || "VERIFIED".equals(tx.getStatus())) {
+            return redirectTo(front, "/payment/success?invoiceId=" + tx.getInvoiceId());
+        } else if (!checked && "PENDING".equals(tx.getStatus())) {
+            // Not read (gateway or YoSales down): the return page asks the status until it is known, instead of
+            // "failed" for a coach who may have paid (and would pay again).
+            return redirectTo(front, "/payment/success?invoiceId=" + tx.getInvoiceId());
+        }
+        return redirectTo(front, "/payment/failed?error=not_completed&invoiceId=" + tx.getInvoiceId());
+    }
+
+    /** The ClicToPay order id of a return link: its own parameter, or glued to YoSales' invoiceId ({@code 57?orderId=}). */
+    static String clicToPayOrderId(String orderId, String invoiceId) {
+        if (orderId != null && !orderId.isBlank()) {
+            return orderId.trim();
+        }
+        return invoiceId == null ? null : ClicToPayHandler.queryValue(invoiceId, "orderId");
     }
 
     /**

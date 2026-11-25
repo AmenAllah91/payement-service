@@ -84,6 +84,12 @@ payment:
   flouci:
     baseUrl: https://developers.flouci.com/api/v2
 
+  # ClicToPay (SMT): test or live is chosen by each product's configuration (testMode) in YoSales.
+  clictopay:
+    live-base-url: ${PAYMENT_CLICTOPAY_LIVE_URL:https://ipay.clictopay.com/payment/rest}
+    test-base-url: ${PAYMENT_CLICTOPAY_TEST_URL:https://test.clictopay.com/payment/rest}
+    language: fr
+
 
 
 
