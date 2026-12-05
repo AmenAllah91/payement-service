@@ -11,7 +11,7 @@ app:
     allowed-clients: ${PAYMENT_ALLOWED_CLIENTS:}
   realm: yo-sales
   client-id: payment-ms
-  client-secret: JfSiRh5NykLVHdnXUJKADguO3Uz73s4X
+  client-secret: ${APP_CLIENT_SECRET}
   kc-host: https://login-int.yosales.co
 
 spring:
@@ -20,8 +20,8 @@ spring:
       enabled: false
   datasource:
     url: jdbc:postgresql://54.38.35.221:5432/empire?currentSchema=payment_management
-    username: admin
-    password: eV03^a&T2W2E9r4xG0a^L&Yfc
+    username: ${APP_PG_USERNAME}
+    password: ${APP_PG_PASSWORD}
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
@@ -36,19 +36,19 @@ spring:
       client:
         registration:
           keycloak:
-            client-id: payment-ms
-            client-secret: JfSiRh5NykLVHdnXUJKADguO3Uz73s4X
+            client-id: ${app.client-id}
+            client-secret: ${app.client-secret}
             authorization-grant-type: password
         provider:
           keycloak:
-            token-uri: https://login-int.yosales.co/realms/yo-sales/protocol/openid-connect/token
-            authorization-uri: https://login-int.yosales.co/realms/yo-sales/protocol/openid-connect/auth
-            user-info-uri: https://login-int.yosales.co/realms/yo-sales/protocol/openid-connect/userinfo
+            token-uri: ${app.kc-host}/realms/${app.realm}/protocol/openid-connect/token
+            authorization-uri: ${app.kc-host}/realms/${app.realm}/protocol/openid-connect/auth
+            user-info-uri: ${app.kc-host}/realms/${app.realm}/protocol/openid-connect/userinfo
             user-name-attribute: preferred_username
       resourceserver:
         jwt:
-          jwk-set-uri: https://login-int.yosales.co/realms/yo-sales/protocol/openid-connect/certs
-          issuer-uri: https://login-int.yosales.co/realms/yo-sales
+          jwk-set-uri: ${app.kc-host}/realms/${app.realm}/protocol/openid-connect/certs
+          issuer-uri: ${app.kc-host}/realms/${app.realm}
 
 jwt:
   auth:

@@ -1,0 +1,24 @@
+app:
+  kc-host: ${APP_KC_HOST}
+  frontend-url: ${APP_FRONTEND_URL}
+  security:
+    allowed-clients: ${PAYMENT_ALLOWED_CLIENTS}
+
+spring:
+  datasource:
+    url: ${APP_PG_URL}
+
+feign:
+  documentManagement:
+    uri: ${PAYMENT_DOCUMENT_URL}
+  notification:
+    uri: ${PAYMENT_NOTIFICATION_URL}
+  yosales:
+    uri: ${PAYMENT_YOSALES_URL}
+
+payment:
+  webhook-url: ${PAYMENT_WEBHOOK_URL}
+  flouci:
+    baseUrl: ${PAYMENT_FLOUCI_BASEURL}
+  stripe:
+    mode: ${PAYMENT_STRIPE_MODE:live}
