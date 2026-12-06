@@ -101,26 +101,52 @@ public class WebhookController {
             Optional<PaymentTransaction> txOpt = paymentTransactionRepository.findByTransactionId(paymentId)
                     .filter(tx -> FlouciHandler.GATEWAY.equals(tx.getGatewayType()));
             if (txOpt.isPresent()) {
-                PaymentTransaction tx = txOpt.get();
-                // Audit MP5: back to the front of the product of this payment, not always to the YoCoach one.
-                String front = frontOf(tx);
-                // VERIFIED = paid at Flouci, YoSales confirmation pending (it is retried): the coach did pay.
-                if ("COMPLETED".equals(tx.getStatus()) || "VERIFIED".equals(tx.getStatus())) {
-                    return redirectTo(front, "/payment/success?invoiceId=" + tx.getInvoiceId());
-                } else if (!checked && "PENDING".equals(tx.getStatus())) {
-                    // Audit 2026-10-26: not read (Flouci or YoSales down): the return page asks the status until it is
-                    // known, instead of "failed" for a coach who may have paid (and would pay again).
-                    return redirectTo(front, "/payment/success?invoiceId=" + tx.getInvoiceId());
-                } else {
-                    // SUB-23: the invoice lets the return page offer "try again" for the right invoice.
-                    return redirectTo(front, "/payment/failed?error=not_completed&invoiceId=" + tx.getInvoiceId());
-                }
+                // Audit MP5: back to the front of the product of this payment. VERIFIED = paid at Flouci, YoSales
+                // confirmation pending (it is retried): the coach did pay. Not read (Flouci or YoSales down, audit
+                // 2026-10-26) or ON_HOLD (audit 2026-12-01): the page that asks the status, not "failed" for a coach who
+                // may have paid (and would pay again). SUB-23: "failed" carries the invoice to offer "try again".
+                return redirectAfterReturn(txOpt.get(), checked);
             }
             return redirectToFrontend("/payment/failed?error=transaction_not_found");
 
         } catch (Exception e) {
             log.error("Flouci redirect handler error", e);
             return redirectToFrontend("/payment/failed?error=server_error");
+        }
+    }
+
+    /**
+     * Notification of Flouci (audit 2026-12-01): a GET with {@code ?payment_id=&success=}, sent once the payment is final
+     * and sent again (5 times) until it is answered 2xx. It used to come on the return link, which answers a redirect,
+     * so Flouci sent every notification again. Only the payment id is used: the payment is read again at Flouci.
+     * 200 once the result is applied (paid, failed, or left to a person), 500 when it must be sent again (Flouci or
+     * YoSales did not answer, or the payment is not final yet at Flouci).
+     */
+    @GetMapping("/{productId}/flouci/notify")
+    public ResponseEntity<String> handleFlouciNotification(
+            @PathVariable Long productId,
+            @RequestParam(value = "payment_id", required = false) String paymentIdParam) {
+        if (paymentIdParam == null || paymentIdParam.isBlank()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).contentType(MediaType.TEXT_PLAIN).body("Missing payment_id");
+        }
+        String paymentId = paymentIdParam.trim();
+        try {
+            log.info("Flouci notification: productId={}, paymentId={}", productId, paymentId);
+            PaymentGatewayHandler handler = gatewayFactory.getHandler(FlouciHandler.GATEWAY);
+            String state = handler instanceof FlouciHandler flouci ? flouci.handleNotification(paymentId) : handler.reconcile(paymentId);
+            if (state == null) {
+                // Not a Flouci payment of this service: sending it again would not change that.
+                log.warn("Flouci notification for an unknown payment {} (productId={})", paymentId, productId);
+                return ResponseEntity.ok().contentType(MediaType.TEXT_PLAIN).body("Unknown payment");
+            }
+            if ("VERIFIED".equals(state) || "PENDING".equals(state)) {
+                log.warn("Flouci notification for payment {} not settled yet ({}): asked again", paymentId, state);
+                return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.TEXT_PLAIN).body("Retry");
+            }
+            return ResponseEntity.ok().contentType(MediaType.TEXT_PLAIN).body("OK");
+        } catch (Exception e) {
+            log.error("Flouci notification error for payment {}: it will be sent again", paymentId, e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.TEXT_PLAIN).body("Retry");
         }
     }
 
@@ -179,17 +205,23 @@ public class WebhookController {
         }
     }
 
-    /** Same answer as the Flouci return link: success (paid, or not read yet), else failed with the invoice. */
-    private ResponseEntity<?> redirectAfterReturn(PaymentTransaction tx, boolean checked) {
-        String front = frontOf(tx);
-        if ("COMPLETED".equals(tx.getStatus()) || "VERIFIED".equals(tx.getStatus())) {
-            return redirectTo(front, "/payment/success?invoiceId=" + tx.getInvoiceId());
-        } else if (!checked && "PENDING".equals(tx.getStatus())) {
-            // Not read (gateway or YoSales down): the return page asks the status until it is known, instead of
-            // "failed" for a coach who may have paid (and would pay again).
-            return redirectTo(front, "/payment/success?invoiceId=" + tx.getInvoiceId());
+    /**
+     * Same answer as the Flouci return link: success (paid, or result not known yet), else failed with the invoice.
+     * Not known yet: not read (gateway or YoSales down), or still in progress at ClicToPay (3-D Secure, money held, audit
+     * 2026-11-27). The return page asks the status until it is known, instead of "failed" for a coach who may have paid
+     * (and would pay again).
+     */
+    static String returnPath(PaymentTransaction tx, boolean checked) {
+        String status = tx.getStatus();
+        if ("COMPLETED".equals(status) || "VERIFIED".equals(status)
+                || (!checked && ("PENDING".equals(status) || ClicToPayHandler.ON_HOLD.equals(status)))) {
+            return "/payment/success?invoiceId=" + tx.getInvoiceId();
         }
-        return redirectTo(front, "/payment/failed?error=not_completed&invoiceId=" + tx.getInvoiceId());
+        return "/payment/failed?error=not_completed&invoiceId=" + tx.getInvoiceId();
+    }
+
+    private ResponseEntity<?> redirectAfterReturn(PaymentTransaction tx, boolean checked) {
+        return redirectTo(frontOf(tx), returnPath(tx, checked));
     }
 
     /** The ClicToPay order id of a return link: its own parameter, or glued to YoSales' invoiceId ({@code 57?orderId=}). */

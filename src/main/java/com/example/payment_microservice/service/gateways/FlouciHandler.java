@@ -29,6 +29,9 @@ public class FlouciHandler implements PaymentGatewayHandler {
     /** Gateway type of the transactions this handler created; it never touches another one. */
     public static final String GATEWAY = "FLOUCI";
 
+    /** Neither paid nor refused: a person must look at it at Flouci (same state as a held ClicToPay payment). */
+    public static final String ON_HOLD = ClicToPayHandler.ON_HOLD;
+
     private final PaymentProperties paymentProperties;
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final YosalesFeign yosalesFeign;
@@ -171,9 +174,10 @@ public class FlouciHandler implements PaymentGatewayHandler {
             Optional<PaymentTransaction> txOpt = paymentTransactionRepository.findByTransactionId(paymentId);
             if (txOpt.isPresent()) {
                 verifyAndCompletePayment(txOpt.get());
-            } else {
-                log.error("Transaction not found for Flouci payment_id: {}", paymentId);
+                // Audit 2026-12-01: ON_HOLD is not a known result either (the return page waits, never "failed").
+                return !ON_HOLD.equals(txOpt.get().getStatus());
             }
+            log.error("Transaction not found for Flouci payment_id: {}", paymentId);
             return true;
         } catch (Exception e) {
             log.error("Error in Flouci synchronous webhook verification", e);
@@ -226,6 +230,9 @@ public class FlouciHandler implements PaymentGatewayHandler {
 
         if ("SUCCESS".equalsIgnoreCase(status)) {
             tx.setGatewayResponse(objectMapper.writeValueAsString(res));
+            if (ON_HOLD.equals(tx.getStatus())) {
+                tx.setFailureReason(null); // was waiting for a person (status Flouci did not explain): now paid
+            }
             // Paid at Flouci. The transaction is COMPLETED only once YoSales accepted the confirmation; until then it
             // stays VERIFIED and the confirmation is sent again on the next webhook or status check (SUB-10).
             if (!"COMPLETED".equals(tx.getStatus())) {
@@ -239,12 +246,56 @@ public class FlouciHandler implements PaymentGatewayHandler {
             tx.setGatewayResponse(objectMapper.writeValueAsString(res));
             paymentTransactionRepository.save(tx);
             log.info("Flouci payment failed: {} status={}", tx.getTransactionId(), status);
-            confirmToYoSales(tx, "FAILED", res.getResult().getAmount());
+            // Audit 2026-11-27: why (refused, or page left open too long), kept in the history of the invoice.
+            confirmToYoSales(tx, "FAILED", res.getResult().getAmount(),
+                    "EXPIRED".equalsIgnoreCase(status) ? "Expired at Flouci (payment page left without paying)" : "Refused at Flouci");
+            return false;
+        } else if (PREAUTH_SUCCESS.equalsIgnoreCase(status) || SYSTEM_FAILURE.equalsIgnoreCase(status)) {
+            putOnHold(tx, status.toUpperCase(), res);
             return false;
         } else {
             log.info("Flouci payment is still pending: {}", tx.getTransactionId());
             return false;
         }
+    }
+
+    static final String PREAUTH_SUCCESS = "PREAUTH_SUCCESS";
+    static final String SYSTEM_FAILURE = "SYSTEM_FAILURE";
+
+    /**
+     * Audit 2026-12-01: two statuses the Flouci documentation lists without explaining them. PREAUTH_SUCCESS: money held
+     * (a pre-authorisation, which this service never asks for) but not taken. SYSTEM_FAILURE: an error at Flouci; the
+     * money may or may not have been taken. Neither is a payment nor a refusal, so nothing is sent to YoSales: the
+     * transaction is ON_HOLD, every reconciliation reads it again (applied as soon as Flouci answers SUCCESS, FAILURE or
+     * EXPIRED), YoSales shows it to a person and closes it after 7 days, and the coach's return page waits instead of
+     * offering to pay again. A payment already confirmed or refused by YoSales is never changed.
+     */
+    private void putOnHold(PaymentTransaction tx, String status, FlouciVerificationResponse res) throws Exception {
+        if ("COMPLETED".equals(tx.getStatus()) || "REJECTED".equals(tx.getStatus())) {
+            log.error("Flouci answers {} for payment {} already {}: a person must check it in the Flouci dashboard",
+                    status, tx.getTransactionId(), tx.getStatus());
+            return;
+        }
+        tx.setStatus(ON_HOLD);
+        tx.setFailureReason("Flouci status " + status + ": " + (PREAUTH_SUCCESS.equals(status)
+                ? "money held (pre-authorisation), not taken"
+                : "error at Flouci, the money may have been taken") + ". A person must check it in the Flouci dashboard.");
+        tx.setGatewayResponse(objectMapper.writeValueAsString(res));
+        paymentTransactionRepository.save(tx);
+        log.error("Flouci payment {} (invoice {}) is {}: neither paid nor refused, a person must check it in the Flouci "
+                + "dashboard", tx.getTransactionId(), tx.getInvoiceId(), status);
+    }
+
+    /**
+     * Audit 2026-12-01: the notification of Flouci (see WebhookController). Answers the state of the transaction once the
+     * payment was read again at Flouci (COMPLETED, VERIFIED, FAILED, REJECTED, ON_HOLD or PENDING), or null when it is
+     * not a Flouci transaction of this service. COMPLETED and REJECTED are final and never asked again.
+     */
+    public String handleNotification(String flouciPaymentId) throws Exception {
+        boolean known = paymentTransactionRepository.findByTransactionId(flouciPaymentId)
+                .filter(tx -> GATEWAY.equals(tx.getGatewayType()))
+                .isPresent();
+        return known ? reconcile(flouciPaymentId) : null;
     }
 
     @Override
@@ -345,13 +396,19 @@ public class FlouciHandler implements PaymentGatewayHandler {
         return request.getAmount() * 1000;
     }
 
+    boolean confirmToYoSales(PaymentTransaction tx, String status, Long verifiedMillimes) {
+        return confirmToYoSales(tx, status, verifiedMillimes, null);
+    }
+
     /**
      * Sends the verified result to YoSales (SUB-10). YoSales checks the amount against the invoice and ignores a
-     * confirmation it already applied, so this can be called again safely.
+     * confirmation it already applied, so this can be called again safely. {@code failureCode}: why it failed (kept in
+     * the history of the invoice); null otherwise.
      */
-    boolean confirmToYoSales(PaymentTransaction tx, String status, Long verifiedMillimes) {
+    boolean confirmToYoSales(PaymentTransaction tx, String status, Long verifiedMillimes, String failureCode) {
         PaymentConfirmationRequest body = new PaymentConfirmationRequest(tx.getInvoiceId(), tx.getPaymentId(),
                 tx.getTransactionId(), status, verifiedMillimes, tx.getCurrency());
+        body.setFailureCode(failureCode);
         try {
             Map<String, String> answer = yosalesFeign.confirmPayment("Bearer " + tokenService.getServiceAccountToken(), body);
             log.info("YoSales answer for Flouci payment {} ({}): {}", tx.getTransactionId(), status, answer);
