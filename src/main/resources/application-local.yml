@@ -5,7 +5,8 @@ app:
   name: payment-ms
   realm: yo-sales
   client-id: payment-ms
-  client-secret: JfSiRh5NykLVHdnXUJKADguO3Uz73s4X
+  # Audit 2026-11-27: never in the repository (it was, so it must be changed in Keycloak); set on the server.
+  client-secret: ${PAYMENT_KC_CLIENT_SECRET}
   kc-host: https://login-int.yosales.co
 
 spring:
@@ -15,7 +16,8 @@ spring:
   datasource:
     url: jdbc:postgresql://54.38.35.221:5432/empire?currentSchema=payment_management
     username: admin
-    password: eV03^a&T2W2E9r4xG0a^L&Yfc
+    # Audit 2026-11-27: never in the repository (it was, so it must be changed); set on the server.
+    password: ${PAYMENT_DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
@@ -31,7 +33,7 @@ spring:
         registration:
           keycloak:
             client-id: payment-ms
-            client-secret: JfSiRh5NykLVHdnXUJKADguO3Uz73s4X
+            client-secret: ${PAYMENT_KC_CLIENT_SECRET}
             authorization-grant-type: password
         provider:
           keycloak:
