@@ -42,13 +42,18 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 case ${1-} in
-    int) PAYMENT_IMAGE_TAG=integ ;;
-    prod) PAYMENT_IMAGE_TAG=prod ;;
+    int)
+        PAYMENT_IMAGE_TAG=integ
+        VAULT_PATH='secret/payment-service'
+        ;;
+    prod)
+        PAYMENT_IMAGE_TAG=prod
+        VAULT_PATH='secret/payment-service-prod'
+        ;;
     *) echo 'Expected deployment profile int or prod' >&2; exit 1 ;;
 esac
 SPRING_PROFILES_ACTIVE=$1
 export SPRING_PROFILES_ACTIVE PAYMENT_IMAGE_TAG
-VAULT_PATH="secret/payment-service-$SPRING_PROFILES_ACTIVE"
 VAULT_ROLE_ID=$(cat "$DEPLOY_DIR/vault-role-id")
 
 export VAULT_ADDR=https://37.59.125.138:8200
