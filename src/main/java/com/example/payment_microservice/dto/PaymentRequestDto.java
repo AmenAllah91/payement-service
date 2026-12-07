@@ -45,4 +45,6 @@ public class PaymentRequestDto {
     private Long subscriptionId;
     /** SUB-62: product of the subscription (its Stripe configuration). */
     private Long productId;
+    /** ClicToPay: the product's account is a test account (test.clictopay.com), else live. */
+    private Boolean testMode;
 }
