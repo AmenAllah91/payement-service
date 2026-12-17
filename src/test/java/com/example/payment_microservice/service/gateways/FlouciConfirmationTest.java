@@ -56,6 +56,24 @@ class FlouciConfirmationTest {
     }
 
     @Test
+    void thePaymentPageIsAskedWithoutTheSavedCardOfFlouci() throws Exception {
+        // 2026-12-17: client_id is a Flouci "binding" (advanced payment); the production app refused every payment.
+        PaymentRequestDto request = new PaymentRequestDto();
+        request.setPaymentId(44L);
+        request.setInvoiceId(47L);
+        request.setUserId("28");
+        request.setAmountMillimes(1000L);
+
+        Map<String, Object> json = new ObjectMapper().readValue(
+                new ObjectMapper().writeValueAsString(FlouciHandler.paymentBody(request, 1000L)), Map.class);
+
+        assertThat(json).doesNotContainKey("client_id");
+        assertThat(json.get("amount")).isEqualTo(1000);
+        assertThat(json.get("developer_tracking_id")).isEqualTo("44");
+        assertThat(json.get("accept_card")).isEqualTo(true);
+    }
+
+    @Test
     void theReturnLinksSentByYoSalesAreReadAgain() throws Exception {
         PaymentRequestDto request = new ObjectMapper().readValue(
                 "{\"successUrl\":\"https://app/ok\",\"failureUrl\":\"https://app/ko\",\"amountMillimes\":6667}",

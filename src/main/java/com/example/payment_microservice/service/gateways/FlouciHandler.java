@@ -51,16 +51,8 @@ public class FlouciHandler implements PaymentGatewayHandler {
                 throw new IllegalArgumentException("Flouci public token (clientId) and private token (clientSecret) are required");
             }
 
-            FlouciPaymentRequest body = new FlouciPaymentRequest();
             long millimes = amountInMillimes(request);
-            body.setAmount(millimes);
-            body.setSuccessLink(request.getSuccesUrl());
-            body.setFailLink(request.getFailUrl());
-            body.setAcceptCard(true);
-            body.setWebhook(request.getWebhookUrl());
-            body.setDeveloperTrackingId(request.getPaymentId().toString());
-            body.setImageUrl(request.getBrandLogo());
-            body.setClientId(request.getUserId());
+            FlouciPaymentRequest body = paymentBody(request, millimes);
 
             WebClient webClient = webClientBuilder
                     .baseUrl(paymentProperties.getFlouci().getBaseUrl())
@@ -109,6 +101,23 @@ public class FlouciHandler implements PaymentGatewayHandler {
             log.error("Error initiating Flouci payment", e);
             throw new Exception("Error initiating Flouci payment: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * The body of a Flouci payment page. 2026-12-17: no client_id. At Flouci, client_id creates a "binding" (a saved
+     * card), an advanced payment Flouci enables only on request: the production app answered
+     * advanced_payments_not_enabled to every payment, and no payment page opened. The saved card of Flouci is not used.
+     */
+    static FlouciPaymentRequest paymentBody(PaymentRequestDto request, long millimes) {
+        FlouciPaymentRequest body = new FlouciPaymentRequest();
+        body.setAmount(millimes);
+        body.setSuccessLink(request.getSuccesUrl());
+        body.setFailLink(request.getFailUrl());
+        body.setAcceptCard(true);
+        body.setWebhook(request.getWebhookUrl());
+        body.setDeveloperTrackingId(request.getPaymentId().toString());
+        body.setImageUrl(request.getBrandLogo());
+        return body;
     }
 
     private void validateRequest(PaymentRequestDto request) {

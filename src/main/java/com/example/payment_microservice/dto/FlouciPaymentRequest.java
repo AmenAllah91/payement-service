@@ -20,8 +20,7 @@ public class FlouciPaymentRequest {
     @JsonProperty("accept_card")
     private boolean acceptCard;
 
-    @JsonProperty("client_id")
-    private String clientId;
+    // No client_id (2026-12-17): at Flouci it is the saved card ("binding"), refused unless Flouci enables it.
 
     @JsonProperty("image_url")
     private String imageUrl;
